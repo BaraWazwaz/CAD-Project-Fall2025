@@ -1,0 +1,24 @@
+add t0 t1 t2
+sub s3 s4 s5
+mul a1 a2 a3
+div v1 v2 v3
+mod t4 t5 t6
+and a5 a6 a7
+or s1 s2 s3
+xor v4 v5 v6
+slt t7 t8 t9
+
+not t10 t11
+sl  a8 a9
+sr  s7 s6
+bz  v2 v1
+
+bra a0
+
+lw t0 10 a1
+lw s3 5 t4
+
+sw t1 12 s2
+sw a2 3 v3
+
+stop
