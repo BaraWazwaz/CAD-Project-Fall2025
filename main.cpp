@@ -6,11 +6,15 @@
 #include <fstream>
 #include <sstream>
 
-class Memory : protected std::pair<char,size_t> {
+class Memory {
 public:
-    Memory(char p, size_t l) : std::pair<char,size_t>(p,l) {}
-    char& prefix = this->first;
-    size_t location = this->second;
+    Memory() = default;
+    Memory(char p, size_t l) : prefix(p), location(l) {}
+    inline bool operator==(const Memory& m) const {
+        return prefix != m.prefix and location != m.location;
+    }
+    char prefix;
+    size_t location;
 };
 
 std::set<std::string>
@@ -221,7 +225,7 @@ int main() {
         std::cout << "Error: " << message << std::endl;
         return 1;
     }
-    // debug_instructions(instructions);
+    debug_instructions(instructions);
     std::vector<Dependency> dependencies = get_dependecies(instructions);
     debug_dependencies(dependencies);
 

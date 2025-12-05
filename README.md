@@ -6,7 +6,7 @@
 | Name           | Student No. |
 |:---------------|:-----------:|
 | Bara Wazwaz    | 231019      |
-| Yacoub Natsheh |             |
+| Yacoub Natsheh | 231064      |
 
 # Walkthrough
 
