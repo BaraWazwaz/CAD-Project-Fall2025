@@ -1,6 +1,7 @@
 #include <iostream>
 #include <vector>
 #include <set>
+#include <map>
 #include <unordered_map>
 #include <algorithm>
 #include <fstream>
@@ -11,7 +12,7 @@ public:
     Memory() = default;
     Memory(char p, size_t l) : prefix(p), location(l) {}
     inline bool operator==(const Memory& m) const {
-        return prefix != m.prefix and location != m.location;
+        return prefix == m.prefix and location == m.location;
     }
     char prefix;
     size_t location;
@@ -23,16 +24,20 @@ dst_src     = { "not", "sl", "sr", "bz" },
 dst         = { "bra" },
 dst_off_src = { "lw" },
 src_off_dst = { "sw" },
-no_args     = { "stop" };
+no_args     = { "stop", "stall" };
 
 class Instruction {
 public:
-    enum class Format { R_FORMAT, LOAD_STORE, CONTROL };
-    const size_t index;
+    enum class Format { R_FORMAT, LOAD_STORE, CONTROL, STALL };
+    size_t index;
     std::string operation;
     std::vector<Memory> destination;
     std::vector<Memory> source;
     Format format;
+
+    inline bool operator<(const Instruction& i) const {
+        return index < i.index;
+    }
 
     Instruction(size_t idx, const std::vector<std::string>& line) :
         index(idx),
@@ -98,7 +103,7 @@ public:
         }
     }
     
-    static Memory to_memory(const std::string& location) {
+    inline static Memory to_memory(const std::string& location) {
         if (location.size() < 2) {
             status = "undefined address";
             return {};
@@ -154,6 +159,9 @@ public:
     size_t index_first;
     size_t index_second;
     Type type;
+    inline bool operator<(const Dependency& d) const {
+        return std::tie(index_first, index_second, type) < std::tie(d.index_first, d.index_second, type);
+    }
 };
 
 std::ostream& operator<<(std::ostream& xout, const Dependency::Type& d) {
@@ -206,15 +214,81 @@ void debug_dependencies(const std::vector<Dependency>& dependencies) {
 class Stage {
 public:
     enum class Status : size_t {
-        STALL = 0,
+        NONE = 0,
         IF = 1,
         OF = 2,
         IE = 3,
         MA = 4,
-        WB = 5
+        WB = 5,
+        STALL = 6
     };
     Status status;
     size_t instruction;
+};
+
+class Forwarder {
+public:
+    Stage from;
+    Stage to;
+};
+
+class HazardResolver {
+public:
+    HazardResolver() = delete;
+    
+    static long long reordering(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
+        std::sort(instructions.begin(), instructions.end());
+        std::map<long long, std::vector<Instruction>> penalty;
+        do {
+            if (instructions.back().operation != "stop")
+                continue;
+            std::vector<size_t> new_location (instructions.size() + 1, 0);
+            for (size_t i = 0; i < instructions.size(); ++i)
+                new_location[instructions[i].index] = i + 1;
+            long long score = 0;
+            bool acceptable = true;
+            for (const Dependency& d : dependencies)
+                if (new_location[d.index_second] < new_location[d.index_first]) {
+                    acceptable = false;
+                    break;
+                } else
+                if (instructions[d.index_first - 1].format == Instruction::Format::LOAD_STORE) {
+                    score -= std::min(new_location[d.index_second] - new_location[d.index_first], 0ull);
+                }
+            if (acceptable and penalty.count(score) == 0)
+                penalty[score] = instructions;
+            if (score == 0)
+                break;
+        } while (std::next_permutation(instructions.begin(), instructions.end()));
+        instructions = penalty.rbegin()->second;
+        return penalty.rbegin()->first;
+    }
+
+    static void stalling(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
+        std::vector<Instruction> result;
+        result.reserve(instructions.size() * 1.5);
+        std::vector<size_t> new_location (instructions.size() + 1, 0);
+        for (const Instruction& i : instructions) {
+            long long stalls = 0;
+            for (const Dependency& d : dependencies)
+                if (d.index_second == i.index)
+                    stalls = std::max<long long>(
+                        stalls,
+                        (result[new_location[d.index_first]].format == Instruction::Format::LOAD_STORE) * 2 -
+                        (result.size() + 1 - new_location[d.index_first])
+                    );
+            while (stalls--)
+                result.emplace_back(0, std::vector<std::string>{"stall"});
+            new_location[i.index] = result.size();
+            result.push_back(i);
+        }
+        instructions = result;
+    }
+
+    static std::vector<Forwarder> forwarding(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
+        // Jacoub
+        return {};
+    }
 };
 
 int main() {
@@ -228,6 +302,11 @@ int main() {
     debug_instructions(instructions);
     std::vector<Dependency> dependencies = get_dependecies(instructions);
     debug_dependencies(dependencies);
+
+    int stalls = HazardResolver::reordering(instructions, dependencies);
+    std::cout << "expected stalls: " << stalls << std::endl;
+    HazardResolver::stalling(instructions, dependencies);
+    debug_instructions(instructions);
 
     std::cerr << "No Exception" << std::endl;
     return 0;
