@@ -11,12 +11,13 @@
 # Walkthrough
 
 ## Files
-| File         | Usage                               |
-|:-------------|:------------------------------------|
-| `README.md`  | documentation file                  |
-| `main.cpp`   | actual code and implementation      |
-| `input.txt`  | MIPS-like format instructions input |
-| `output.txt` | None                                |
+| File                 | Usage                               |
+|:---------------------|:------------------------------------|
+| `README.md`          | documentation file                  |
+| `main.cpp`           | actual code and implementation      |
+| `input.txt`          | MIPS-like format instructions input |
+| `pipeline.txt`       | python file input table             |
+| `dependencies.txt`   | dependencies list output            |
 
 ## Instructions Nature
 | Instruction | Arg1 | Arg2 | Arg3 |

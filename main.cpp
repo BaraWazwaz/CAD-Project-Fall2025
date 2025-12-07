@@ -26,11 +26,11 @@ dst_src     = { "not", "sl", "sr", "bz" },
 dst         = { "bra" },
 dst_off_src = { "lw" },
 src_off_dst = { "sw" },
-no_args     = { "stop", "stall" };
+no_args     = { "stop" };
 
 class Instruction {
 public:
-    enum class Format { R_FORMAT, LOAD_STORE, CONTROL, STALL };
+    enum class Format { R_FORMAT, LOAD_STORE, CONTROL };
     size_t index;
     std::string operation;
     std::vector<Memory> destination;
@@ -101,9 +101,6 @@ public:
         } else 
         if (operation == "bra" or operation == "bz") {
             format = Format::CONTROL;
-        } else
-        if (operation == "stall") {
-            format = Format::STALL;
         } else  {
             format = Format::R_FORMAT;
         }
@@ -126,7 +123,63 @@ public:
     inline static std::string status = "ok";
 };
 
-std::vector<Instruction> read_file(const std::string& file_name) {
+class Dependency {
+public:
+    enum class Type { RAW, WAR, WAW };
+    size_t index_first;
+    size_t index_second;
+    Type type;
+    inline bool operator<(const Dependency& d) const {
+        return std::tie(index_first, index_second, type) < std::tie(d.index_first, d.index_second, type);
+    }
+};
+
+enum class Stage : short { IF, RR, IE, MA, WB, NA };
+
+
+std::ostream& operator<<(std::ostream& xout, const Dependency::Type& d) {
+    switch(d) {
+    case Dependency::Type::RAW:
+        xout << "RAW";
+        break;
+    case Dependency::Type::WAR:
+        xout << "WAR";
+        break;
+    case Dependency::Type::WAW:
+        xout << "WAW";
+        break;
+    default:
+        throw "Undefined Dependency::Type";
+    }
+    return xout;
+}
+
+std::ostream& operator<<(std::ostream& xout, const Stage& s) {
+    switch(s) {
+    case Stage::NA:
+        xout << "NA";
+        break;
+    case Stage::IF:
+        xout << "IF";
+        break;
+    case Stage::RR:
+        xout << "RR";
+        break;
+    case Stage::IE:
+        xout << "IE";
+        break;
+    case Stage::MA:
+        xout << "MA";
+        break;
+    case Stage::WB:
+        xout << "WB";
+        break;
+    }
+    return xout;
+}
+
+
+std::vector<Instruction> read_from_file(const std::string& file_name) {
     std::ifstream file_input (file_name);
     std::vector<Instruction> instructions;
     std::string line;
@@ -145,6 +198,40 @@ std::vector<Instruction> read_file(const std::string& file_name) {
     return instructions;
 }
 
+void write_to_file(const std::vector<std::unordered_map<Stage,long long>>& table, const std::string& file_name) {
+    std::vector result (5, std::vector<std::string>(table.size()));
+    
+    auto to_string = [](Stage stage, long long instruction) {
+        std::stringstream string;
+        switch (instruction) {
+        case 0: 
+            string << "       "; 
+            break;
+        case -1: 
+            string << "STALL  "; 
+            break;
+        default: 
+            string << stage << " (" << instruction << ") ";
+        }
+        return string.str();
+    };
+
+    for (size_t time_state = 0; time_state < table.size(); ++time_state) {
+        std::vector<std::pair<Stage,long long>> column (table[time_state].begin(), table[time_state].end());
+        std::sort(column.begin(), column.end(), [](auto x, auto y) { return (int)x.first < (int)y.second; });
+        for (auto& [stage, id] : column)
+            result[(int)stage][time_state] = to_string(stage, id);
+    }
+
+    std::ofstream file_output (file_name);
+    for (std::vector<std::string>& row : result) {
+        for (const std::string& cell : row)
+            file_output << cell;
+        file_output << std::endl;
+    }
+}
+
+
 void debug_instructions(const std::vector<Instruction>& instructions) {
     for (const Instruction& instruction : instructions) {
         std::cout << instruction.index << ") " << instruction.operation << ":" << std::endl;
@@ -159,33 +246,12 @@ void debug_instructions(const std::vector<Instruction>& instructions) {
     }
 }
 
-class Dependency {
-public:
-    enum class Type { RAW, WAR, WAW };
-    size_t index_first;
-    size_t index_second;
-    Type type;
-    inline bool operator<(const Dependency& d) const {
-        return std::tie(index_first, index_second, type) < std::tie(d.index_first, d.index_second, type);
-    }
-};
-
-std::ostream& operator<<(std::ostream& xout, const Dependency::Type& d) {
-    switch(d) {
-    case Dependency::Type::RAW:
-        xout << "RAW";
-        break;
-    case Dependency::Type::WAR:
-        xout << "WAR";
-        break;
-    case Dependency::Type::WAW:
-        xout << "WAW";
-        break;
-    default:
-        throw "Undefined Dependency::Type";
-    }
-    return xout;
+void write_dependencies(const std::vector<Dependency>& dependencies, const std::string& file_name){
+    std::ofstream file_output (file_name);
+    for (auto& [i, j, d] : dependencies)
+        file_output << d << " : I" << i << ", I" << j << std::endl;
 }
+
 
 std::vector<Dependency> get_dependecies(const std::vector<Instruction>& instructions) {
     std::vector<Dependency> dependencies;
@@ -207,85 +273,30 @@ std::vector<Dependency> get_dependecies(const std::vector<Instruction>& instruct
                         found.insert(Dependency::Type::WAW);
             }
             for (const Dependency::Type& d : found)
-                dependencies.emplace_back(i, j, d);
+                dependencies.emplace_back(i + 1, j + 1, d);
         }
     return dependencies;
 }
 
-void debug_dependencies(const std::vector<Dependency>& dependencies) {
-    for (auto& [i, j, d] : dependencies)
-        std::cout << d << " : I" << i << ", I" << j << std::endl;
-}
-
-class Stage {
-public:
-    enum class Status : size_t {
-        NONE = 0,
-        IF = 1,
-        RR = 2,
-        IE = 3,
-        MA = 4,
-        WB = 5,
-        STALL = 6
-    };
-    Status status;
-    size_t instruction;
-};
-
-std::ostream& operator<<(std::ostream& xout, const Stage& s) {
-    switch(s.status) {
-    case Stage::Status::NONE:
-        xout << "NONE";
-        break;
-    case Stage::Status::STALL:
-        xout << "STALL";
-        break;
-    case Stage::Status::IF:
-        xout << "IF";
-        break;
-    case Stage::Status::RR:
-        xout << "RR";
-        break;
-    case Stage::Status::IE:
-        xout << "IE";
-        break;
-    case Stage::Status::MA:
-        xout << "MA";
-        break;
-    case Stage::Status::WB:
-        xout << "WB";
-        break;
-    }
-    return xout << " " << s.instruction;
-}
-
-class Forwarder {
-public:
-    size_t row_from, column_from;
-    size_t row_to, column_to;
-};
 
 class HazardResolver {
 public:
 
-    // ============================================================
-    //  High-level
-    // ============================================================
     static void
     process(std::vector<Instruction>& instructions,
             const std::vector<Dependency>& dependencies,
-            std::vector<Forwarder>& forwarding_info,
-            std::vector<std::vector<Stage>>& table)
+            std::vector<std::unordered_map<Stage, long long>>& table)
     {
-        reordering(instructions, dependencies);              // scheduling instructions with no conflicts
-        // stalling(table, instructions, dependencies);      // building table
-        // forwarding(forwarding_info, table, dependencies); // get forwarding stages
+        reordering(instructions, dependencies);
+        stalling(table, instructions, dependencies);
     }
 
 private:
 
-    static void reordering(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
-
+    static void 
+    reordering(std::vector<Instruction>& instructions, 
+               const std::vector<Dependency>& dependencies) 
+    {
         bool had_stop = false;
         if (not instructions.empty() and instructions.back().operation == "stop") {
             instructions.pop_back();
@@ -368,30 +379,92 @@ private:
         instructions = std::move(result);
     }
 
+    static void 
+    stalling(std::vector<std::unordered_map<Stage, long long>>& table, 
+             std::vector<Instruction>& instructions, 
+             const std::vector<Dependency>& dependencies) 
+    {
+        std::unordered_map<Stage, long long> empty_time_slot {
+            {Stage::IF, 0},
+            {Stage::RR, 0},
+            {Stage::IE, 0},
+            {Stage::MA, 0},
+            {Stage::WB, 0}
+        };
+        table.assign(instructions.size() * 3, empty_time_slot);
+        std::vector matrix (instructions.size() + 1, std::vector<std::vector<Dependency::Type>>(instructions.size() + 1));
+        for (const Dependency& dependency : dependencies)
+            matrix[dependency.index_second][dependency.index_first].push_back(dependency.type);
+        
+        std::unordered_map<size_t,Instruction> instruction_by_id;
+        for (const Instruction& instruction : instructions)
+            instruction_by_id[instruction.index] = instruction;
+        
+        size_t time_state_reached = 0;
+
+        auto stall = [&table](size_t time_state) {
+        };
+        
+        for (const Instruction& instruction : instructions) {
+            while (table[time_state_reached][Stage::IF] != 0) {
+                ++time_state_reached;
+            }
+            table[time_state_reached][Stage::IF] = instruction.index;
+            bool needs_stall = false;
+            for (size_t prequsite = 1; prequsite <= instructions.size(); ++prequsite) {
+                for (auto& dependency : matrix[instruction.index][prequsite]) {
+                    if (dependency == Dependency::Type::RAW and 
+                        instruction_by_id[prequsite].format == Instruction::Format::LOAD_STORE and
+                        table[time_state_reached][Stage::RR] == prequsite) 
+                        {
+                            needs_stall = true;
+                            goto skip;
+                        }
+                    }
+                }
+            skip:
+            if (not needs_stall) {
+                table[time_state_reached + 1][Stage::RR] = instruction.index;
+                table[time_state_reached + 2][Stage::IE] = instruction.index;
+                table[time_state_reached + 3][Stage::MA] = instruction.index;
+                table[time_state_reached + 4][Stage::WB] = instruction.index;
+            } else {
+                table[time_state_reached + 1][Stage::IF] = -1;
+                table[time_state_reached + 1][Stage::RR] = -1;
+                table[time_state_reached + 2][Stage::IE] = -1;
+                table[time_state_reached + 3][Stage::MA] = -1;
+                table[time_state_reached + 4][Stage::WB] = -1;
+                table[time_state_reached + 2][Stage::RR] = instruction.index;
+                table[time_state_reached + 3][Stage::IE] = instruction.index;
+                table[time_state_reached + 4][Stage::MA] = instruction.index;
+                table[time_state_reached + 5][Stage::WB] = instruction.index;
+            }
+        }
+        while (table.back() == empty_time_slot) {
+            table.pop_back();
+        }
+    }
+
 };
 
 int main() {
     std::vector<Instruction> instructions;
     try {
-        instructions = read_file("input.txt");
+        instructions = read_from_file("input.txt");
     } catch (const std::string& message) {
         std::cout << "Error: " << message << std::endl;
         return 1;
     }
-    debug_instructions(instructions);
+    // debug_instructions(instructions);
     std::vector<Dependency> dependencies = get_dependecies(instructions);
-    debug_dependencies(dependencies);
+    // debug_dependencies(dependencies);
 
-    std::vector<Forwarder> forwarding_info;
-    std::vector<std::vector<Stage>> table;
-    HazardResolver::process(instructions, dependencies, forwarding_info, table);
-    debug_instructions(instructions);
+    std::vector<std::unordered_map<Stage, long long>> table;
+    HazardResolver::process(instructions, dependencies, table);
+    // debug_instructions(instructions);
 
-    // for (auto& row : table) {
-    //     for (auto& col : row)
-    //         std::cout << col << " ";
-    //     std::cout << std::endl;
-    // }
+    write_to_file(table, "pipeline.txt");
+    write_dependencies(dependencies, "dependencies.txt");
 
     std::cerr << "No Exception" << std::endl;
     return 0;
