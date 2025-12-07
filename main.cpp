@@ -39,6 +39,7 @@ public:
         return index < i.index;
     }
 
+    Instruction() = default;
     Instruction(size_t idx, const std::vector<std::string>& line) :
         index(idx),
         operation(line[0])
@@ -266,22 +267,33 @@ public:
 
     static void stalling(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
         std::vector<Instruction> result;
-        result.reserve(instructions.size() * 1.5);
-        std::vector<size_t> new_location (instructions.size() + 1, 0);
-        for (const Instruction& i : instructions) {
-            long long stalls = 0;
-            for (const Dependency& d : dependencies)
-                if (d.index_second == i.index)
-                    stalls = std::max<long long>(
-                        stalls,
-                        (result[new_location[d.index_first]].format == Instruction::Format::LOAD_STORE) * 2 -
-                        (result.size() + 1 - new_location[d.index_first])
-                    );
-            while (stalls--)
+        result.reserve(instructions.size() * 2);
+
+        std::vector<size_t> current_location (instructions.size() + 1, 0);
+        std::unordered_map<size_t, Instruction> by_index;
+        for (const Instruction& x : instructions)
+            by_index[x.index] = x;
+        
+
+        for (const Instruction& instruction : instructions) {
+            int required_stalls = 0;
+
+            for (const Dependency& d : dependencies) {
+                if (d.index_second != instruction.index) {
+                    continue;
+                }
+                int latency = 1 + (by_index[d.index_first].format == Instruction::Format::LOAD_STORE);
+                int distance = result.size() - current_location[d.index_first];
+                required_stalls = std::max(required_stalls, latency - distance);
+            }
+
+            while (required_stalls--) {
                 result.emplace_back(0, std::vector<std::string>{"stall"});
-            new_location[i.index] = result.size();
-            result.push_back(i);
+            }
+            current_location[instruction.index] = result.size();
+            result.push_back(instruction);
         }
+
         instructions = result;
     }
 
