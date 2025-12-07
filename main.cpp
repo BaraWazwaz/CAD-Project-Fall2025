@@ -1,5 +1,7 @@
 #include <iostream>
+#include <iomanip>
 #include <vector>
+#include <queue>
 #include <set>
 #include <map>
 #include <unordered_map>
@@ -99,7 +101,10 @@ public:
         } else 
         if (operation == "bra" or operation == "bz") {
             format = Format::CONTROL;
-        } else {
+        } else
+        if (operation == "stall") {
+            format = Format::STALL;
+        } else  {
             format = Format::R_FORMAT;
         }
     }
@@ -133,7 +138,7 @@ std::vector<Instruction> read_file(const std::string& file_name) {
         std::vector<std::string> line_parsed;
         while (string_in >> token)
             line_parsed.push_back(token);
-        instructions.emplace_back(instructions.size(), line_parsed);
+        instructions.emplace_back(instructions.size() + 1, line_parsed);
         if (Instruction::status != "ok")
             throw Instruction::status;
     }
@@ -217,7 +222,7 @@ public:
     enum class Status : size_t {
         NONE = 0,
         IF = 1,
-        OF = 2,
+        RR = 2,
         IE = 3,
         MA = 4,
         WB = 5,
@@ -227,80 +232,142 @@ public:
     size_t instruction;
 };
 
+std::ostream& operator<<(std::ostream& xout, const Stage& s) {
+    switch(s.status) {
+    case Stage::Status::NONE:
+        xout << "NONE";
+        break;
+    case Stage::Status::STALL:
+        xout << "STALL";
+        break;
+    case Stage::Status::IF:
+        xout << "IF";
+        break;
+    case Stage::Status::RR:
+        xout << "RR";
+        break;
+    case Stage::Status::IE:
+        xout << "IE";
+        break;
+    case Stage::Status::MA:
+        xout << "MA";
+        break;
+    case Stage::Status::WB:
+        xout << "WB";
+        break;
+    }
+    return xout << " " << s.instruction;
+}
+
 class Forwarder {
 public:
-    Stage from;
-    Stage to;
+    size_t row_from, column_from;
+    size_t row_to, column_to;
 };
 
 class HazardResolver {
 public:
-    HazardResolver() = delete;
-    
-    static long long reordering(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
-        std::sort(instructions.begin(), instructions.end());
-        std::map<long long, std::vector<Instruction>> penalty;
-        do {
-            if (instructions.back().operation != "stop")
-                continue;
-            std::vector<size_t> new_location (instructions.size() + 1, 0);
-            for (size_t i = 0; i < instructions.size(); ++i)
-                new_location[instructions[i].index] = i + 1;
-            long long score = 0;
-            bool acceptable = true;
-            for (const Dependency& d : dependencies)
-                if (new_location[d.index_second] < new_location[d.index_first]) {
-                    acceptable = false;
-                    break;
-                } else
-                if (instructions[d.index_first - 1].format == Instruction::Format::LOAD_STORE) {
-                    score -= std::min(new_location[d.index_second] - new_location[d.index_first], 0ull);
-                }
-            if (acceptable and penalty.count(score) == 0)
-                penalty[score] = instructions;
-            if (score == 0)
-                break;
-        } while (std::next_permutation(instructions.begin(), instructions.end()));
-        instructions = penalty.rbegin()->second;
-        return penalty.rbegin()->first;
+
+    // ============================================================
+    //  High-level
+    // ============================================================
+    static void
+    process(std::vector<Instruction>& instructions,
+            const std::vector<Dependency>& dependencies,
+            std::vector<Forwarder>& forwarding_info,
+            std::vector<std::vector<Stage>>& table)
+    {
+        reordering(instructions, dependencies);              // scheduling instructions with no conflicts
+        // stalling(table, instructions, dependencies);      // building table
+        // forwarding(forwarding_info, table, dependencies); // get forwarding stages
     }
 
-    static void stalling(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
-        std::vector<Instruction> result;
-        result.reserve(instructions.size() * 2);
+private:
 
-        std::vector<size_t> current_location (instructions.size() + 1, 0);
-        std::unordered_map<size_t, Instruction> by_index;
-        for (const Instruction& x : instructions)
-            by_index[x.index] = x;
-        
+    static void reordering(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
 
-        for (const Instruction& instruction : instructions) {
-            int required_stalls = 0;
-
-            for (const Dependency& d : dependencies) {
-                if (d.index_second != instruction.index) {
-                    continue;
-                }
-                int latency = 1 + (by_index[d.index_first].format == Instruction::Format::LOAD_STORE);
-                int distance = result.size() - current_location[d.index_first];
-                required_stalls = std::max(required_stalls, latency - distance);
-            }
-
-            while (required_stalls--) {
-                result.emplace_back(0, std::vector<std::string>{"stall"});
-            }
-            current_location[instruction.index] = result.size();
-            result.push_back(instruction);
+        bool had_stop = false;
+        if (not instructions.empty() and instructions.back().operation == "stop") {
+            instructions.pop_back();
+            had_stop = true;
         }
 
-        instructions = result;
+        int n = instructions.size();
+        if (n == 0)
+            return;
+
+        std::unordered_map<int, Instruction> instruction_getter;
+        instruction_getter.reserve(n);
+        for (auto &x : instructions)
+            instruction_getter[x.index] = x;
+
+        std::vector<std::vector<int>> graph(n + 1);
+        std::vector<int> indeg(n + 1, 0);
+        
+        for (auto &d : dependencies) {
+            int u = d.index_first  + 1;
+            int v = d.index_second + 1;
+            graph[u].push_back(v);
+            indeg[v]++;
+        }
+
+        std::vector<int> latency(n + 1, 1);
+        for (auto &[id, ins] : instruction_getter)
+            if (ins.format == Instruction::Format::LOAD_STORE)
+                latency[id] = 2;
+
+        std::vector<int> crit(n + 1, 0);
+        std::vector<int> indeg2 = indeg;
+        std::queue<int> q;
+
+        for (int i = 1; i <= n; i++)
+            if (indeg2[i] == 0)
+                q.push(i);
+
+        while (!q.empty()) {
+            int u = q.front(); q.pop();
+            for (int v : graph[u]) {
+                crit[v] = std::max(crit[v], crit[u] + latency[u]);
+                if (--indeg2[v] == 0)
+                    q.push(v);
+            }
+        }
+
+        struct Node {
+            int id;
+            int pr;
+            bool operator<(const Node &o) const { return pr < o.pr; }
+        };
+
+        std::priority_queue<Node> ready;
+        for (int i = 1; i <= n; i++)
+            if (indeg[i] == 0)
+                ready.push({i, crit[i]});
+
+        std::vector<Instruction> result;
+        result.reserve(n);
+
+        while (!ready.empty()) {
+            int u = ready.top().id;
+            ready.pop();
+
+            result.push_back(instruction_getter[u]);
+
+            for (int v : graph[u]) {
+                if (--indeg[v] == 0)
+                    ready.push({v, crit[v]});
+            }
+        }
+
+        if (had_stop)
+            result.emplace_back(result.size() + 1, std::vector<std::string>{"stop"});
+
+        for (size_t i = 0; i < result.size(); ++i)
+            result[i].index = i + 1;
+
+        instructions = std::move(result);
     }
 
-    static std::vector<Forwarder> forwarding(std::vector<Instruction>& instructions, const std::vector<Dependency>& dependencies) {
-        // Jacoub
-        return {};
-    }
 };
 
 int main() {
@@ -315,10 +382,16 @@ int main() {
     std::vector<Dependency> dependencies = get_dependecies(instructions);
     debug_dependencies(dependencies);
 
-    int stalls = HazardResolver::reordering(instructions, dependencies);
-    std::cout << "expected stalls: " << stalls << std::endl;
-    HazardResolver::stalling(instructions, dependencies);
+    std::vector<Forwarder> forwarding_info;
+    std::vector<std::vector<Stage>> table;
+    HazardResolver::process(instructions, dependencies, forwarding_info, table);
     debug_instructions(instructions);
+
+    // for (auto& row : table) {
+    //     for (auto& col : row)
+    //         std::cout << col << " ";
+    //     std::cout << std::endl;
+    // }
 
     std::cerr << "No Exception" << std::endl;
     return 0;
