@@ -18,6 +18,7 @@
 | `input.txt`          | MIPS-like format instructions input |
 | `pipeline.txt`       | python file input table             |
 | `dependencies.txt`   | dependencies list output            |
+| `visual.py`          | generates proper pipelining table   |
 
 ## Instructions Nature
 | Instruction | Arg1 | Arg2 | Arg3 |

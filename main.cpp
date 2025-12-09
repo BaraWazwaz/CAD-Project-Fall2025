@@ -284,105 +284,52 @@ public:
 
     static void
     process(std::vector<Instruction>& instructions,
-            const std::vector<Dependency>& dependencies,
             std::vector<std::unordered_map<Stage, long long>>& table)
     {
-        reordering(instructions, dependencies);
-        stalling(table, instructions, dependencies);
+        if (instructions.empty())
+            return;
+        reordering(instructions);
+        stalling(table, instructions);
     }
 
 private:
 
     static void 
-    reordering(std::vector<Instruction>& instructions, 
-               const std::vector<Dependency>& dependencies) 
+    reordering(std::vector<Instruction>& instructions)
     {
-        bool had_stop = false;
-        if (not instructions.empty() and instructions.back().operation == "stop") {
-            instructions.pop_back();
-            had_stop = true;
-        }
-
-        int n = instructions.size();
-        if (n == 0)
-            return;
-
-        std::unordered_map<int, Instruction> instruction_getter;
-        instruction_getter.reserve(n);
-        for (auto &x : instructions)
-            instruction_getter[x.index] = x;
-
-        std::vector<std::vector<int>> graph(n + 1);
-        std::vector<int> indeg(n + 1, 0);
+        std::vector<Instruction> stop_stored;
         
-        for (auto &d : dependencies) {
-            int u = d.index_first  + 1;
-            int v = d.index_second + 1;
-            graph[u].push_back(v);
-            indeg[v]++;
+        if (instructions.back().operation == "stop") {
+            stop_stored.push_back(instructions.back());
+            instructions.pop_back();
         }
-
-        std::vector<int> latency(n + 1, 1);
-        for (auto &[id, ins] : instruction_getter)
-            if (ins.format == Instruction::Format::LOAD_STORE)
-                latency[id] = 2;
-
-        std::vector<int> crit(n + 1, 0);
-        std::vector<int> indeg2 = indeg;
-        std::queue<int> q;
-
-        for (int i = 1; i <= n; i++)
-            if (indeg2[i] == 0)
-                q.push(i);
-
-        while (!q.empty()) {
-            int u = q.front(); q.pop();
-            for (int v : graph[u]) {
-                crit[v] = std::max(crit[v], crit[u] + latency[u]);
-                if (--indeg2[v] == 0)
-                    q.push(v);
+        
+        std::map<int, std::vector<Instruction>> choices;
+        std::sort(instructions.begin(), instructions.end());
+        do {
+            size_t penalty = 0;
+            for (size_t i = 1; i < instructions.size(); ++i) {
+                if (instructions[i - 1].format != Instruction::Format::LOAD_STORE)
+                    continue;
+                bool violation = false;
+                std::vector<Memory>& destination_earlier = instructions[i - 1].destination;
+                std::vector<Memory>& source_latter       = instructions[i].source;
+                for (const Memory& dest : destination_earlier)
+                    violation |= std::find(source_latter.begin(), source_latter.end(), dest) != source_latter.end();
+                penalty += violation;
             }
-        }
+            if (not choices.count(penalty))
+                choices[penalty] = instructions;
+        } while (std::next_permutation(instructions.begin(), instructions.end()));
+        instructions = choices.begin()->second;
 
-        struct Node {
-            int id;
-            int pr;
-            bool operator<(const Node &o) const { return pr < o.pr; }
-        };
-
-        std::priority_queue<Node> ready;
-        for (int i = 1; i <= n; i++)
-            if (indeg[i] == 0)
-                ready.push({i, crit[i]});
-
-        std::vector<Instruction> result;
-        result.reserve(n);
-
-        while (!ready.empty()) {
-            int u = ready.top().id;
-            ready.pop();
-
-            result.push_back(instruction_getter[u]);
-
-            for (int v : graph[u]) {
-                if (--indeg[v] == 0)
-                    ready.push({v, crit[v]});
-            }
-        }
-
-        if (had_stop)
-            result.emplace_back(result.size() + 1, std::vector<std::string>{"stop"});
-
-        for (size_t i = 0; i < result.size(); ++i)
-            result[i].index = i + 1;
-
-        instructions = std::move(result);
+        for (const Instruction& stop : stop_stored)
+            instructions.push_back(stop);
     }
 
     static void 
     stalling(std::vector<std::unordered_map<Stage, long long>>& table, 
-             std::vector<Instruction>& instructions, 
-             const std::vector<Dependency>& dependencies) 
+             std::vector<Instruction>& instructions)
     {
         std::unordered_map<Stage, long long> empty_time_slot {
             {Stage::IF, 0},
@@ -391,38 +338,29 @@ private:
             {Stage::MA, 0},
             {Stage::WB, 0}
         };
-        table.assign(instructions.size() * 3, empty_time_slot);
-        std::vector matrix (instructions.size() + 1, std::vector<std::vector<Dependency::Type>>(instructions.size() + 1));
-        for (const Dependency& dependency : dependencies)
-            matrix[dependency.index_second][dependency.index_first].push_back(dependency.type);
+        table.assign(instructions.size() * 2 + 7, empty_time_slot);
         
         std::unordered_map<size_t,Instruction> instruction_by_id;
         for (const Instruction& instruction : instructions)
             instruction_by_id[instruction.index] = instruction;
         
         size_t time_state_reached = 0;
-
-        auto stall = [&table](size_t time_state) {
-        };
         
-        for (const Instruction& instruction : instructions) {
+        for (size_t i = 0; i < instructions.size(); ++i) {
+            const Instruction& instruction = instructions[i];
             while (table[time_state_reached][Stage::IF] != 0) {
                 ++time_state_reached;
             }
             table[time_state_reached][Stage::IF] = instruction.index;
+
             bool needs_stall = false;
-            for (size_t prequsite = 1; prequsite <= instructions.size(); ++prequsite) {
-                for (auto& dependency : matrix[instruction.index][prequsite]) {
-                    if (dependency == Dependency::Type::RAW and 
-                        instruction_by_id[prequsite].format == Instruction::Format::LOAD_STORE and
-                        table[time_state_reached][Stage::RR] == prequsite) 
-                        {
-                            needs_stall = true;
-                            goto skip;
-                        }
-                    }
-                }
-            skip:
+            if (i != 0) {
+                std::vector<Memory>& destination_earlier = instructions[i - 1].destination;
+                std::vector<Memory>& source_latter       = instructions[i].source;
+                for (const Memory& dest : destination_earlier)
+                    needs_stall |= std::find(source_latter.begin(), source_latter.end(), dest) != source_latter.end();
+            }
+
             if (not needs_stall) {
                 table[time_state_reached + 1][Stage::RR] = instruction.index;
                 table[time_state_reached + 2][Stage::IE] = instruction.index;
@@ -448,6 +386,7 @@ private:
 };
 
 int main() {
+    
     std::vector<Instruction> instructions;
     try {
         instructions = read_from_file("input.txt");
@@ -455,16 +394,15 @@ int main() {
         std::cout << "Error: " << message << std::endl;
         return 1;
     }
-    // debug_instructions(instructions);
-    std::vector<Dependency> dependencies = get_dependecies(instructions);
-    // debug_dependencies(dependencies);
-
+    
     std::vector<std::unordered_map<Stage, long long>> table;
-    HazardResolver::process(instructions, dependencies, table);
-    // debug_instructions(instructions);
-
+    HazardResolver::process(instructions, table);
     write_to_file(table, "pipeline.txt");
+    
+    std::vector<Dependency> dependencies = get_dependecies(instructions);
     write_dependencies(dependencies, "dependencies.txt");
+    
+    std::system("python -u visual.py");
 
     std::cerr << "No Exception" << std::endl;
     return 0;
