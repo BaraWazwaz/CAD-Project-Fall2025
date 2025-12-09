@@ -6,17 +6,19 @@
 | Name           | Student No. |
 |:---------------|:-----------:|
 | Bara Wazwaz    | 231019      |
-| Yacoub Natsheh |             |
+| Yacoub Natsheh | 231064      |
 
 # Walkthrough
 
 ## Files
-| File         | Usage                               |
-|:-------------|:------------------------------------|
-| `README.md`  | documentation file                  |
-| `main.cpp`   | actual code and implementation      |
-| `input.txt`  | MIPS-like format instructions input |
-| `output.txt` | None                                |
+| File                 | Usage                               |
+|:---------------------|:------------------------------------|
+| `README.md`          | documentation file                  |
+| `main.cpp`           | actual code and implementation      |
+| `input.txt`          | MIPS-like format instructions input |
+| `pipeline.txt`       | python file input table             |
+| `dependencies.txt`   | dependencies list output            |
+| `visual.py`          | generates proper pipelining table   |
 
 ## Instructions Nature
 | Instruction | Arg1 | Arg2 | Arg3 |
@@ -39,3 +41,10 @@
 | bra         | dst  |      |      |
 | bz          | dst  | src  |      |
 | stall       |      |      |      |
+
+## Features
+- Data Hazards Resolving for Instructions of
+  - R-Format
+  - Load-Store-Format
+- Textual and Visual Representation of the final Pipeline Table
+- Textual Representation of the dependencies
