@@ -41,3 +41,10 @@
 | bra         | dst  |      |      |
 | bz          | dst  | src  |      |
 | stall       |      |      |      |
+
+## Features
+- Data Hazards Resolving for Instructions of
+  - R-Format
+  - Load-Store-Format
+- Textual and Visual Representation of the final Pipeline Table
+- Textual Representation of the dependencies

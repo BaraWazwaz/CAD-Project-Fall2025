@@ -42,7 +42,7 @@ def plot_pipeline(stages, grid):
     ax.set_title("Pipeline Timing Diagram")
     ax.grid(True, which="both", linestyle="--", linewidth=0.5)
     plt.tight_layout()
-    plt.show()
+    plt.savefig("pipeline.png")
 
 if __name__ == "__main__":
     stages, grid = read_pipeline_file("pipeline.txt")

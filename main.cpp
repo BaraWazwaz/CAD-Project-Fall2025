@@ -9,6 +9,22 @@
 #include <fstream>
 #include <sstream>
 
+namespace pipeline {
+
+
+// Constant Data
+
+const std::set<std::string>
+dst_src_src = { "add", "sub", "mul", "div", "mod", "and", "or", "xor", "slt" },
+dst_src     = { "not", "sl", "sr", "bz" },
+dst         = { "bra" },
+dst_off_src = { "lw" },
+src_off_dst = { "sw" },
+no_args     = { "stop" };
+
+
+// Classes and Type Definitions
+
 class Memory {
 public:
     Memory() = default;
@@ -19,14 +35,6 @@ public:
     char prefix;
     size_t location;
 };
-
-std::set<std::string>
-dst_src_src = { "add", "sub", "mul", "div", "mod", "and", "or", "xor", "slt" },
-dst_src     = { "not", "sl", "sr", "bz" },
-dst         = { "bra" },
-dst_off_src = { "lw" },
-src_off_dst = { "sw" },
-no_args     = { "stop" };
 
 class Instruction {
 public:
@@ -137,6 +145,13 @@ public:
 enum class Stage : short { IF, RR, IE, MA, WB, NA };
 
 
+typedef std::vector<Instruction> InstructionSequence;
+typedef std::vector<Dependency> DependencyList;
+typedef std::vector<std::unordered_map<Stage, long long>> PipeliningTable;
+
+
+// I/O Manipulation
+
 std::ostream& operator<<(std::ostream& xout, const Dependency::Type& d) {
     switch(d) {
     case Dependency::Type::RAW:
@@ -198,7 +213,7 @@ std::vector<Instruction> read_from_file(const std::string& file_name) {
     return instructions;
 }
 
-void write_to_file(const std::vector<std::unordered_map<Stage,long long>>& table, const std::string& file_name) {
+void write_to_file(const PipeliningTable& table, const std::string& file_name) {
     std::vector result (5, std::vector<std::string>(table.size()));
     
     auto to_string = [](Stage stage, long long instruction) {
@@ -231,8 +246,16 @@ void write_to_file(const std::vector<std::unordered_map<Stage,long long>>& table
     }
 }
 
+void write_to_file(const DependencyList& dependencies, const std::string& file_name){
+    std::ofstream file_output (file_name);
+    for (auto& [i, j, d] : dependencies)
+        file_output << d << " : I" << i << ", I" << j << std::endl;
+}
 
-void debug_instructions(const std::vector<Instruction>& instructions) {
+
+// Debugging
+
+void debug_instructions(const InstructionSequence& instructions) {
     for (const Instruction& instruction : instructions) {
         std::cout << instruction.index << ") " << instruction.operation << ":" << std::endl;
         std::cout << "\tsource: ";
@@ -246,14 +269,10 @@ void debug_instructions(const std::vector<Instruction>& instructions) {
     }
 }
 
-void write_dependencies(const std::vector<Dependency>& dependencies, const std::string& file_name){
-    std::ofstream file_output (file_name);
-    for (auto& [i, j, d] : dependencies)
-        file_output << d << " : I" << i << ", I" << j << std::endl;
-}
 
+// Functionalities
 
-std::vector<Dependency> get_dependecies(const std::vector<Instruction>& instructions) {
+DependencyList get_dependecies(const InstructionSequence& instructions) {
     std::vector<Dependency> dependencies;
     for (size_t i = 0; i < instructions.size(); ++i)
         for (size_t j = i + 1; j < instructions.size(); ++j) {
@@ -283,19 +302,21 @@ class HazardResolver {
 public:
 
     static void
-    process(std::vector<Instruction>& instructions,
-            std::vector<std::unordered_map<Stage, long long>>& table)
+    process(InstructionSequence& instructions,
+            DependencyList& dependencies,
+            PipeliningTable& table)
     {
         if (instructions.empty())
             return;
-        reordering(instructions);
+        reordering(instructions, dependencies);
         stalling(table, instructions);
     }
 
 private:
 
     static void 
-    reordering(std::vector<Instruction>& instructions)
+    reordering(InstructionSequence& instructions,
+               DependencyList& dependencies)
     {
         std::vector<Instruction> stop_stored;
         
@@ -304,22 +325,34 @@ private:
             instructions.pop_back();
         }
         
-        std::map<int, std::vector<Instruction>> choices;
+        std::map<int, InstructionSequence> choices;
         std::sort(instructions.begin(), instructions.end());
         do {
+
+            std::vector<size_t> order (instructions.size() + 1, 0);
+            for (size_t i = 0; i < instructions.size(); ++i)
+                order[instructions[i].index] = i + 1;
+            
+            bool violation = false;
+            for (const Dependency& dependency : dependencies)
+                violation |= order[dependency.index_second] < order[dependency.index_first];
+            if (violation)
+                continue;
+            
             size_t penalty = 0;
             for (size_t i = 1; i < instructions.size(); ++i) {
                 if (instructions[i - 1].format != Instruction::Format::LOAD_STORE)
                     continue;
-                bool violation = false;
+                bool stall = false;
                 std::vector<Memory>& destination_earlier = instructions[i - 1].destination;
                 std::vector<Memory>& source_latter       = instructions[i].source;
                 for (const Memory& dest : destination_earlier)
-                    violation |= std::find(source_latter.begin(), source_latter.end(), dest) != source_latter.end();
-                penalty += violation;
+                    stall |= std::find(source_latter.begin(), source_latter.end(), dest) != source_latter.end();
+                penalty += stall;
             }
             if (not choices.count(penalty))
                 choices[penalty] = instructions;
+
         } while (std::next_permutation(instructions.begin(), instructions.end()));
         instructions = choices.begin()->second;
 
@@ -328,8 +361,8 @@ private:
     }
 
     static void 
-    stalling(std::vector<std::unordered_map<Stage, long long>>& table, 
-             std::vector<Instruction>& instructions)
+    stalling(PipeliningTable& table, 
+             InstructionSequence& instructions)
     {
         std::unordered_map<Stage, long long> empty_time_slot {
             {Stage::IF, 0},
@@ -385,22 +418,20 @@ private:
 
 };
 
+} // namespace pipeline
+
 int main() {
     
-    std::vector<Instruction> instructions;
-    try {
-        instructions = read_from_file("input.txt");
-    } catch (const std::string& message) {
-        std::cout << "Error: " << message << std::endl;
-        return 1;
-    }
+    using namespace pipeline;
+
+    InstructionSequence instructions = read_from_file("input.txt");
     
-    std::vector<std::unordered_map<Stage, long long>> table;
-    HazardResolver::process(instructions, table);
+    DependencyList dependencies = get_dependecies(instructions);
+    write_to_file(dependencies, "dependencies.txt");
+    
+    PipeliningTable table;
+    HazardResolver::process(instructions, dependencies, table);
     write_to_file(table, "pipeline.txt");
-    
-    std::vector<Dependency> dependencies = get_dependecies(instructions);
-    write_dependencies(dependencies, "dependencies.txt");
     
     std::system("python -u visual.py");
 
